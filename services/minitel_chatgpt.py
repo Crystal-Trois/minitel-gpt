@@ -203,6 +203,81 @@ K_ANNUL=0x45; K_SOMMAIRE=0x46; K_CORR=0x47; K_SUITE=0x48
 SS3_MAP = {0x4D: K_ENVOI, 0x50: K_SOMMAIRE, 0x6E: K_SUITE, 0x6D: K_GUIDE,
            0x52: K_RETOUR, 0x6C: K_CORR, 0x51: K_ANNUL}
 
+# ── Test clavier : séquences apprises ────────────────────────────────────
+# Certains Minitel émettent pour une touche de fonction une séquence que les
+# tables ci-dessus ne connaissent pas. Le test clavier (admin ou touche
+# RÉPÉTITION de l'écran Guide) les apprend dans keymap.json (gitignoré).
+KEYMAP_FILE = Path(__file__).parent.parent / "config" / "keymap.json"
+DIAG_REQUEST_FILE = Path(__file__).parent.parent / "config" / "keyboard_diag.request"
+DIAG_STATUS_FILE = Path(__file__).parent.parent / "config" / "keyboard_diag.json"
+SEQ_GAP = 0.15             # silence qui termine une séquence d'octets
+SEQ_MAX = 8                # longueur maximale d'une séquence capturée
+DIAG_STEP_TIMEOUT = 10     # secondes d'attente par touche testée
+
+KEY_NAMES = {K_ENVOI: "envoi", K_SOMMAIRE: "sommaire", K_RETOUR: "retour",
+             K_REPET: "repet", K_GUIDE: "guide", K_ANNUL: "annul",
+             K_CORR: "corr", K_SUITE: "suite"}
+KEY_CODES = {v: k for k, v in KEY_NAMES.items()}
+KEY_LABELS = {"envoi": "ENVOI", "sommaire": "SOMMAIRE", "retour": "RETOUR",
+              "repet": "REPETITION", "guide": "GUIDE", "annul": "ANNULATION",
+              "corr": "CORRECTION", "suite": "SUITE"}
+DIAG_STEPS = ["envoi", "sommaire", "retour", "repet",
+              "guide", "annul", "suite", "corr"]
+
+_keymap_cache = {"mtime": None, "map": {}}
+
+
+def load_keymap():
+    """Séquences apprises : {bytes: code K_*}. Rechargé si le fichier a changé."""
+    try:
+        mtime = KEYMAP_FILE.stat().st_mtime
+    except OSError:
+        _keymap_cache.update(mtime=None, map={})
+        return _keymap_cache["map"]
+    if mtime != _keymap_cache["mtime"]:
+        m = {}
+        try:
+            raw = json.loads(KEYMAP_FILE.read_text(encoding="utf-8"))
+            for hx, name in raw.items():
+                if name in KEY_CODES:
+                    m[bytes.fromhex(hx)] = KEY_CODES[name]
+        except Exception as e:
+            log.warning(f"keymap.json illisible : {e}")
+        _keymap_cache.update(mtime=mtime, map=m)
+    return _keymap_cache["map"]
+
+
+def save_keymap(m):
+    data = {seq.hex(): KEY_NAMES[code] for seq, code in m.items()}
+    tmp = KEYMAP_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    tmp.replace(KEYMAP_FILE)
+    _keymap_cache["mtime"] = None      # forcer le rechargement
+
+
+def decode_seq(seq):
+    """Séquence d'octets → code K_* (table apprise, puis Videotex SEP, puis
+    VT100 SS3), ou None si inconnue."""
+    seq = bytes(seq)
+    learned = load_keymap()
+    if seq in learned:
+        return learned[seq]
+    if len(seq) == 2 and seq[0] == SEP and seq[1] in KEY_NAMES:
+        return seq[1]
+    if len(seq) == 3 and seq[0] == ESC and seq[1] == 0x4F and seq[2] in SS3_MAP:
+        return SS3_MAP[seq[2]]
+    return None
+
+
+def seq_learnable(seq):
+    """Une séquence apprise ne doit pas masquer de la saisie normale : elle doit
+    commencer par un octet de contrôle (hors CR, LF, BS, DEL)."""
+    return bool(seq) and seq[0] < 0x20 and seq[0] not in (0x08, 0x0A, 0x0D)
+
+
+def seq_hex(seq):
+    return " ".join(f"{b:02X}" for b in seq)
+
 FALLBACK_PROMPT = (
     "Tu es MINITEL GPT. Reponds en francais, concis (max 30 lignes de 40 caracteres), "
     "ASCII sans accents ni emojis. Ne mentionne jamais que tu es une autre IA."
@@ -334,36 +409,51 @@ class Term:
         b = self.s.read(1)
         return b[0] if b else None
 
+    def collect_seq(self, first):
+        """Complète une séquence commencée par `first` : lit jusqu'à un silence
+        de SEQ_GAP (ou SEQ_MAX octets)."""
+        seq = [first]
+        last = time.time()
+        while len(seq) < SEQ_MAX and time.time() - last < SEQ_GAP:
+            b = self.read_byte()
+            if b is not None:
+                seq.append(b)
+                last = time.time()
+        return bytes(seq)
+
+    def read_seq(self, timeout):
+        """Capture brute d'une frappe (test clavier). Retourne les octets reçus,
+        ou b'' si rien n'arrive avant `timeout`."""
+        end = time.time() + timeout
+        while time.time() < end:
+            b = self.read_byte()
+            if b is not None:
+                return self.collect_seq(b)
+        return b""
+
     def read_key(self, timeout):
-        """Lit une touche. Retourne ('char', c) ou ('fn', code) ou ('timeout', None)."""
+        """Lit une touche. Retourne ('char', c), ('fn', code), ('timeout', None)
+        ou ('diag', None) si un test clavier est demandé depuis l'admin."""
         end = time.time() + timeout
         while time.time() < end:
             b = self.read_byte()
             if b is None:
+                if DIAG_REQUEST_FILE.exists():
+                    return ('diag', None)
                 continue
-            if b == SEP:
-                # Mode Videotex (Minitel 1) : SEP + code touche
-                code = self.read_byte()
-                t2 = time.time() + 0.5
-                while code is None and time.time() < t2:
-                    code = self.read_byte()
-                if code is None:
-                    continue          # SEP parasite → ignorer, ne pas bloquer
-                return ('fn', code)
-            if b == ESC:
-                # Mode péri-info (Minitel 2) : touche fonction en VT100 "ESC O x"
-                b2 = self.read_byte()
-                t2 = time.time() + 0.5
-                while b2 is None and time.time() < t2:
-                    b2 = self.read_byte()
-                if b2 == 0x4F:        # 'O' → séquence SS3
-                    code = self.read_byte()
-                    t3 = time.time() + 0.5
-                    while code is None and time.time() < t3:
-                        code = self.read_byte()
-                    if code in SS3_MAP:
-                        return ('fn', SS3_MAP[code])
-                continue              # autre séquence ESC → ignorer
+            if b == SEP or b == ESC or (seq_learnable(bytes([b]))
+                                        and any(s[0] == b for s in load_keymap())):
+                # Touche de fonction : SEP + code (Videotex, Minitel 1), ESC O x
+                # (VT100, Minitel 2) ou séquence apprise par le test clavier.
+                seq = self.collect_seq(b)
+                code = decode_seq(seq)
+                if code is not None:
+                    return ('fn', code)
+                if b == SEP and len(seq) == 2:
+                    return ('fn', seq[1])    # code Videotex hors table : ignoré par l'appelant
+                if len(seq) > 1 or b != SEP:
+                    log.info(f"Séquence clavier inconnue : {seq_hex(seq)}")
+                continue
             return ('char', b)
         return ('timeout', None)
 
@@ -417,7 +507,111 @@ def show_guide(t: Term):
     t.w(bytes([CR, LF, CR, LF]))
     t.center(f"Mot de passe : {os.getenv('ADMIN_PASSWORD', 'mistral')}")
     t.w(bytes([CR, LF, CR, LF, CR, LF]))
+    t.w(FG_WHITE); t.center("REPETITION : test du clavier")
+    t.w(bytes([CR, LF, CR, LF]))
     t.w(FG_CYAN); t.center("Une touche pour revenir")
+    kind, code = t.read_key(120)
+    return kind == 'fn' and code == K_REPET
+
+
+# ── Test clavier ─────────────────────────────────────────────────────────
+def write_diag_status(state, results, current=None):
+    """Publie l'avancement du test pour l'admin (config/keyboard_diag.json)."""
+    data = {"state": state, "current": current, "updated": int(time.time()),
+            "results": results}
+    try:
+        tmp = DIAG_STATUS_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(DIAG_STATUS_FILE)
+    except OSError as e:
+        log.warning(f"keyboard_diag.json : {e}")
+
+
+def diag_capture(t: Term, name):
+    """Demande une touche et retourne les octets reçus (b'' = rien reçu)."""
+    t.s.reset_input_buffer()
+    t.w(bytes([CR, LF]))
+    t.w(FG_YELLOW)
+    t.center(f"Appuyez sur {KEY_LABELS[name]}")
+    t.w(FG_WHITE)
+    return t.read_seq(DIAG_STEP_TIMEOUT)
+
+
+def diag_test_key(t: Term, name):
+    """Teste une touche. Retourne un dict {status, hex?, detail?}.
+    status : ok | ok_cr | learned | silent | unstable | conflict | unsafe."""
+    code = KEY_CODES[name]
+    seq = diag_capture(t, name)
+    if not seq:
+        return {"status": "silent"}
+    if seq in (bytes([CR]), bytes([LF]), bytes([CR, LF])):
+        return {"status": "ok_cr", "hex": seq_hex(seq)}
+    got = decode_seq(seq)
+    if got == code:
+        return {"status": "ok", "hex": seq_hex(seq)}
+    if got is not None:
+        return {"status": "conflict", "hex": seq_hex(seq),
+                "detail": f"envoie le code de {KEY_LABELS[KEY_NAMES[got]]}"}
+    if not seq_learnable(seq):
+        return {"status": "unsafe", "hex": seq_hex(seq),
+                "detail": "commence par un caractere de saisie normale"}
+    # Séquence inconnue : confirmation par une 2e frappe avant apprentissage
+    t.w(bytes([CR, LF]))
+    t.center("Code inconnu - encore une fois")
+    seq2 = diag_capture(t, name)
+    if seq2 != seq:
+        return {"status": "unstable", "hex": seq_hex(seq),
+                "detail": "2e frappe : " + (seq_hex(seq2) if seq2 else "rien")}
+    learned = {s: c for s, c in load_keymap().items() if c != code}
+    learned[seq] = code
+    save_keymap(learned)
+    return {"status": "learned", "hex": seq_hex(seq)}
+
+
+DIAG_SHORT = {"ok": "OK", "ok_cr": "OK (Entree)", "learned": "APPRISE",
+              "silent": "MUETTE", "unstable": "INSTABLE", "conflict": "CONFLIT",
+              "unsafe": "REFUSEE"}
+
+
+def run_diagnostic(t: Term):
+    """Test clavier interactif : chaque touche de fonction est demandée à
+    l'utilisateur, les séquences inconnues sont apprises (keymap.json)."""
+    try:
+        DIAG_REQUEST_FILE.unlink()
+    except OSError:
+        pass
+    log.info("Test clavier démarré")
+    results = {}
+    write_diag_status("running", results)
+    t.clear()
+    t.w(bytes([CR, LF]))
+    t.w(FG_CYAN); t.center("=== TEST DU CLAVIER ===")
+    t.w(bytes([CR, LF]))
+    t.w(FG_WHITE)
+    t.center("Appuyez sur la touche demandee")
+    t.center(f"({DIAG_STEP_TIMEOUT} s max, sinon on passe a la suivante)")
+    time.sleep(3)
+    for name in DIAG_STEPS:
+        write_diag_status("running", results, current=name)
+        t.clear()
+        t.w(bytes([CR, LF])); t.w(FG_CYAN)
+        t.center(f"Test {len(results) + 1}/{len(DIAG_STEPS)}")
+        results[name] = diag_test_key(t, name)
+        log.info(f"Test clavier {name}: {results[name]}")
+        write_diag_status("running", results)
+    write_diag_status("done", results)
+    t.clear()
+    t.w(bytes([CR, LF])); t.w(FG_CYAN); t.center("=== RESULTAT ===")
+    t.w(bytes([CR, LF])); t.w(FG_WHITE)
+    for name in DIAG_STEPS:
+        t.line(f"{KEY_LABELS[name]:<12}{DIAG_SHORT[results[name]['status']]}")
+    t.w(bytes([CR, LF]))
+    if any(r["status"] == "silent" for r in results.values()):
+        t.line("MUETTE : aucun signal recu. Touche HS ou")
+        t.line("Minitel hors mode (essayer Fnct+Sommaire).")
+        t.w(bytes([CR, LF]))
+    t.w(FG_CYAN); t.center("Une touche pour revenir")
+    t.s.reset_input_buffer()
     t.read_key(120)
 
 
@@ -431,6 +625,8 @@ def read_question(t: Term):
         kind, code = t.read_key(IDLE_TIMEOUT)
         if kind == 'timeout':
             return None, 'timeout'
+        if kind == 'diag':
+            return None, 'diag'
         if kind == 'fn':
             if code == K_SOMMAIRE:
                 return None, 'sommaire'
@@ -475,6 +671,8 @@ def show_response(t: Term, text: str):
                 kind, code = t.read_key(IDLE_TIMEOUT)
                 if kind == 'timeout':
                     return 'timeout'
+                if kind == 'diag':
+                    return 'diag'
                 if kind == 'fn':
                     if code == K_SUITE:
                         break
@@ -498,8 +696,12 @@ def run():
         while True:  # boucle conversation
             question, action = read_question(t)
             if action == 'guide':
-                show_guide(t)
+                if show_guide(t):
+                    run_diagnostic(t)
                 break          # retour au sommaire après l'écran d'aide
+            if action == 'diag':
+                run_diagnostic(t)
+                break
             if action in ('sommaire', 'timeout'):
                 break
 
@@ -517,6 +719,9 @@ def run():
                 answer = "Erreur de connexion. Reessayez."
 
             result = show_response(t, answer)
+            if result == 'diag':
+                run_diagnostic(t)
+                break
             if result in ('sommaire', 'timeout'):
                 break
 

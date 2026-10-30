@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import time
 import unicodedata
 from pathlib import Path
 from functools import wraps
@@ -776,6 +777,17 @@ hr{border:none;border-top:1px solid var(--border);margin:16px 0}
     <p class=sub style=margin-top:8px>La mise à jour récupère le code depuis GitHub. Tes personnalités, clés et fichiers de connaissance ne sont pas touchés.</p>
   </div>
   <div class=block>
+    <h2>⌨ Test du clavier</h2>
+    <p class=sub>Si une touche du Minitel (ENVOI par exemple) ne réagit pas, le test te la fait presser une à une sur le Minitel et lit ce qu'il envoie. Un code inhabituel est appris automatiquement ; une touche sans aucun signal est signalée comme muette. Pendant le test, le Minitel n'accepte plus de questions.</p>
+    <button class="btn btn-p" type=button id=kbStart onclick=kbStart()>▶ Lancer le test sur le Minitel</button>
+    <p class=sub id=kbState style=margin-top:8px></p>
+    <table id=kbTable style="display:none;width:100%;border-collapse:collapse;font-size:.88em"></table>
+    <hr>
+    <form method=POST action=/keyboard-diag/reset onsubmit="return confirm('Oublier les touches apprises ?')" style=margin:0>
+      <button class="btn btn-d">Oublier les touches apprises</button>
+    </form>
+  </div>
+  <div class=block>
     <h2>Logs du terminal <a href=/ class=sub style=margin-left:8px>rafraîchir</a></h2>
     <pre>{{log_chatgpt}}</pre>
   </div>
@@ -804,6 +816,51 @@ document.querySelectorAll('nav.tabs button').forEach(b=>{
     document.querySelectorAll('nav.tabs button').forEach(x=>x.classList.toggle('active',x.dataset.tab===t));
     document.querySelectorAll('.panel').forEach(x=>x.classList.toggle('active',x.id===t));
   }})();
+// Test clavier
+const KB_LABELS={envoi:'ENVOI',sommaire:'SOMMAIRE',retour:'RETOUR',repet:'RÉPÉTITION',guide:'GUIDE',annul:'ANNULATION',suite:'SUITE',corr:'CORRECTION'};
+const KB_ORDER=['envoi','sommaire','retour','repet','guide','annul','suite','corr'];
+const KB_TEXT={
+  ok:['✔ Reconnue','#4ecdc4'],
+  ok_cr:['✔ Fonctionne comme Entrée','#4ecdc4'],
+  learned:['✔ Code inhabituel appris, la touche fonctionne maintenant','#4ecdc4'],
+  silent:['✘ Muette : aucun signal reçu. Touche en panne, ou Minitel pas en mode connecté (essayer Fnct+Sommaire)','#ff6b6b'],
+  unstable:['✘ Code différent à chaque frappe, non appris','#ff6b6b'],
+  conflict:['✘ Envoie le code d\\'une autre touche','#ff6b6b'],
+  unsafe:['✘ Code refusé (confondu avec la saisie normale)','#ff6b6b']};
+let kbTimer=null;
+function kbRender(j){
+  const st=document.getElementById('kbState'), tb=document.getElementById('kbTable');
+  const res=j.results||{};
+  const stateTxt={running:'Test en cours sur le Minitel...',done:'Test terminé.'};
+  if(j.pending){st.textContent='Demande envoyée, en attente du Minitel...';}
+  else if(j.state){st.textContent=(stateTxt[j.state]||'')+(j.current&&j.state==='running'?' Touche : '+KB_LABELS[j.current]:'');}
+  else{st.textContent='Aucun test effectué.';}
+  let h='';
+  KB_ORDER.forEach(function(k){
+    const r=res[k]; if(!r)return;
+    const t=KB_TEXT[r.status]||[r.status,'#aaa'];
+    h+='<tr style="border-top:1px solid var(--border)"><td style="padding:6px 4px"><b>'+KB_LABELS[k]+'</b></td>'
+      +'<td style="padding:6px 4px;color:'+t[1]+'">'+t[0]+(r.detail?' ('+r.detail+')':'')+'</td>'
+      +'<td style="padding:6px 4px;color:var(--muted);font-family:monospace">'+(r.hex||'')+'</td></tr>';
+  });
+  tb.innerHTML=h; tb.style.display=h?'table':'none';
+  document.getElementById('kbStart').disabled=!!j.pending||j.state==='running';
+  return j.pending||j.state==='running';
+}
+async function kbPoll(){
+  try{
+    const j=await (await fetch('/keyboard-diag/status')).json();
+    const active=kbRender(j);
+    if(active&&!kbTimer){kbTimer=setInterval(kbPoll,2000);}
+    if(!active&&kbTimer){clearInterval(kbTimer);kbTimer=null;}
+  }catch(e){}
+}
+async function kbStart(){
+  const j=await (await fetch('/keyboard-diag/start',{method:'POST'})).json();
+  if(!j.ok){alert(j.error);return;}
+  kbPoll();
+}
+kbPoll();
 // Editeur
 function titleRowHtml(text, font){
   var opts='';
@@ -1203,6 +1260,52 @@ def restart():
     ok = restart_terminal()
     session["flash"] = "Terminal redémarré." if ok else "Échec (sudo requis)."
     session["flash_ok"] = ok
+    return redirect(url_for("index"))
+
+# ── Test clavier ─────────────────────────────────────────────────────────
+# Le port série appartient au service minitel-chatgpt : l'admin ne l'ouvre pas.
+# Il dépose un fichier drapeau, le terminal lance le test et publie son
+# avancement dans keyboard_diag.json (voir run_diagnostic).
+KEYMAP_FILE = PROJ_DIR / "config" / "keymap.json"
+DIAG_REQUEST_FILE = PROJ_DIR / "config" / "keyboard_diag.request"
+DIAG_STATUS_FILE = PROJ_DIR / "config" / "keyboard_diag.json"
+DIAG_STALE_SECONDS = 120    # un test "en cours" sans nouvelles est abandonné
+
+@app.route("/keyboard-diag/start", methods=["POST"])
+@require_login
+def keyboard_diag_start():
+    if svc_status("minitel-chatgpt") != "active":
+        return jsonify(ok=False, error="Le service minitel-chatgpt n'est pas démarré.")
+    try:
+        DIAG_STATUS_FILE.unlink()      # repartir d'un état vierge
+    except OSError:
+        pass
+    DIAG_REQUEST_FILE.write_text(str(int(time.time())), encoding="utf-8")
+    return jsonify(ok=True)
+
+@app.route("/keyboard-diag/status")
+@require_login
+def keyboard_diag_status():
+    data = {}
+    try:
+        data = json.loads(DIAG_STATUS_FILE.read_text(encoding="utf-8"))
+        if (data.get("state") == "running"
+                and time.time() - data.get("updated", 0) > DIAG_STALE_SECONDS):
+            data["state"] = "aborted"
+    except (OSError, ValueError):
+        pass
+    data["pending"] = DIAG_REQUEST_FILE.exists()
+    return jsonify(data)
+
+@app.route("/keyboard-diag/reset", methods=["POST"])
+@require_login
+def keyboard_diag_reset():
+    try:
+        KEYMAP_FILE.unlink()
+        session["flash"] = "Touches apprises oubliées."
+    except OSError:
+        session["flash"] = "Aucune touche apprise."
+    session["flash_ok"] = True
     return redirect(url_for("index"))
 
 @app.route("/check-update", methods=["POST"])

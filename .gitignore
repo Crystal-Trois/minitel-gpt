@@ -7,3 +7,6 @@ fix_config.py
 config/knowledge/
 config/prompts.json
 .last_version
+config/keymap.json
+config/keyboard_diag.json
+config/keyboard_diag.request
