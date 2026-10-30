@@ -241,7 +241,7 @@ Trois onglets :
   sans le Minitel (mêmes prompt, connaissances et fournisseur d'IA)
 - **Paramètres** : choix du **fournisseur d'IA** (Mistral, Claude ou Linkup) avec
   la clé et le modèle (ou la profondeur de recherche) de chacun (coût + pertinence
-  indiqués), **mise à jour de l'application**, logs
+  indiqués), **test du clavier**, **mise à jour de l'application**, logs
 
 Les personnalités sont stockées dans `config/prompts.json`, leurs fichiers de
 connaissance dans `config/knowledge/<personnalité>/`.
@@ -265,6 +265,30 @@ Tes données locales ne sont **jamais** écrasées : `prompts.json` (personnalit
 > (`git init` + `remote add origin` + `fetch` + `reset --hard origin/main`).
 
 L'adresse de l'admin est aussi consultable **sur le Minitel via la touche Guide**.
+
+### Test du clavier
+
+Si une touche de fonction du Minitel ne réagit pas (typiquement **Envoi** sur
+certains Minitel 2 : on peut saisir mais pas valider), lancer le test :
+
+- depuis l'admin : onglet **Paramètres** → **Lancer le test sur le Minitel** ;
+- ou sur le Minitel : touche **Guide**, puis **Répétition**.
+
+Le Minitel demande chaque touche de fonction (Envoi, Sommaire, Retour,
+Répétition, Guide, Annulation, Suite, Correction ; 10 s par touche) et le
+terminal analyse les octets reçus :
+
+| Résultat | Signification |
+|---|---|
+| Reconnue | code standard (Videotex `13 xx` ou VT100 `1B 4F xx`), rien à faire |
+| Appris | code inhabituel, confirmé par une 2e frappe puis enregistré dans `config/keymap.json` ; actif immédiatement |
+| Muette | aucun signal : touche en panne, ou Minitel pas en mode connecté (essayer `Fnct + Sommaire`) |
+| Instable / conflit / refusé | non appris (code variable, code déjà utilisé par une autre touche, ou confondu avec la saisie normale) |
+
+Pendant le test, le Minitel n'accepte pas de questions. `keymap.json` est local
+(hors git, jamais écrasé par une mise à jour) ; le bouton **Oublier les touches
+apprises** de l'admin le supprime. Les séquences inconnues sont aussi écrites
+dans les logs (`Séquence clavier inconnue : …`).
 
 ---
 
@@ -291,6 +315,7 @@ services/
   wifi_manager.py      provisioning WiFi + portail captif
   admin_ui.py          interface web d'admin
 config/
+  keymap.json          touches apprises par le test clavier (local, hors git)
   prompts.json         personnalités (local, hors git)
   prompts.default.json personnalités par défaut (copiées si prompts.json absent)
   dnsmasq-shared-captive.conf  redirection DNS du portail captif
@@ -315,7 +340,7 @@ install.sh             installation
 | Aperçu du titre d'accueil : « Erreur » avec le nom de la police | polices figlet absentes → `sudo apt install figlet toilet-fonts` (fait par `install.sh`) |
 | Mistral : « erreur de connexion » | voir la note 429 de l'étape 4 (offre Mistral non activée) |
 | Caractères doublés à la saisie | écho local du Minitel + écho logiciel (ne pas ré-écho côté Pi) |
-| Touches de fonction sans effet | Minitel 2 en mode téléinfo (touches VT100, gérées) ou octet `0x13` isolé (corrigé) |
+| Touches de fonction sans effet (ex. Envoi) | lancer le **test du clavier** (admin → Paramètres, ou Guide puis Répétition sur le Minitel) ; causes connues : Minitel 2 en mode téléinfo (touches VT100, gérées), code de touche inhabituel (appris par le test) ou octet `0x13` isolé (corrigé) |
 
 ---
 
