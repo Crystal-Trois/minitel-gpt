@@ -1,3 +1,13 @@
+<p align="center">
+  <img src="assets/logo-minitel-gpt.png" alt="MINITEL GPT" width="220">
+</p>
+
+<p align="center">
+  <img alt="Licence MIT" src="https://img.shields.io/badge/licence-MIT-turquoise">
+  <img alt="Python" src="https://img.shields.io/badge/python-3-blue">
+  <img alt="Raspberry Pi Zero W, Zero 2 W, Pi 3" src="https://img.shields.io/badge/Raspberry%20Pi-Zero%20W%20%7C%20Zero%202%20W%20%7C%203-c51a4a">
+</p>
+
 # MINITEL GPT
 
 Transformer un **Minitel** (testé sur **Minitel 1 Telic / Alcatel** et
@@ -11,6 +21,16 @@ modèle se règlent depuis l'interface web, tout comme la personnalité de
 l'assistant (la version phare est « bloquée dans les années 80 »).
 
 🌐 Présentation du projet : https://minitel-gpt.herard.com
+
+<p align="center">
+  <img src="assets/demo-accueil.jpg" alt="Écran d'accueil MINITEL GPT sur un Minitel 1" width="48%">
+  <img src="assets/demo-reponse.jpg" alt="Réponse de l'IA affichée sur le Minitel" width="48%">
+</p>
+
+<p align="center">
+  <img src="assets/montage.jpg" alt="Raspberry Pi, adaptateur FTDI et prise DIN du montage" width="48%">
+  <img src="assets/admin-personnalites.jpg" alt="Éditeur de personnalités de l'interface d'administration" width="30%">
+</p>
 
 ---
 
@@ -341,6 +361,12 @@ install.sh             installation
 | Mistral : « erreur de connexion » | voir la note 429 de l'étape 4 (offre Mistral non activée) |
 | Caractères doublés à la saisie | écho local du Minitel + écho logiciel (ne pas ré-écho côté Pi) |
 | Touches de fonction sans effet (ex. Envoi) | lancer le **test du clavier** (admin → Paramètres, ou Guide puis Répétition sur le Minitel) ; causes connues : Minitel 2 en mode téléinfo (touches VT100, gérées), code de touche inhabituel (appris par le test) ou octet `0x13` isolé (corrigé) |
+
+---
+
+## Licence
+
+Code publié sous licence [MIT](LICENSE).
 
 ---
 
