@@ -135,7 +135,7 @@ Télécharger le projet :
 
 ```bash
 cd /home/minitel
-git clone https://github.com/jherard-fr/minitel-gpt.git
+git clone https://github.com/Crystal-Trois/minitel-gpt.git
 cd minitel-gpt
 ```
 

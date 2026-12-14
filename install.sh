@@ -1,7 +1,7 @@
 #!/bin/bash
 # install.sh - Installation complète de MINITEL GPT sur Raspberry Pi
 # Prérequis : avoir cloné le dépôt dans /home/minitel/minitel-gpt
-#   cd /home/minitel && git clone https://github.com/jherard-fr/minitel-gpt.git
+#   cd /home/minitel && git clone https://github.com/Crystal-Trois/minitel-gpt.git
 # Usage : sudo bash install.sh
 set -e
 
