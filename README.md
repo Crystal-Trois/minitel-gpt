@@ -22,6 +22,8 @@ l'assistant (la version phare est « bloquée dans les années 80 »).
 
 🌐 Présentation du projet : https://minitel-gpt.herard.com
 
+Une réalisation de [Crystal Trois](https://crystal-trois.com), société d'accompagnement à la transformation IA orientée fonds, dirigeants et comex.
+
 <p align="center">
   <img src="assets/demo-accueil.jpg" alt="Écran d'accueil MINITEL GPT sur un Minitel 1" width="48%">
   <img src="assets/demo-reponse.jpg" alt="Réponse de l'IA affichée sur le Minitel" width="48%">
