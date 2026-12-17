@@ -21,6 +21,7 @@ modèle se règlent depuis l'interface web, tout comme la personnalité de
 l'assistant (la version phare est « bloquée dans les années 80 »).
 
 🌐 Présentation du projet : https://minitel-gpt.herard.com
+▶️ Vidéos (démonstration, câblage, administration) : [liste de lecture YouTube MINITEL GPT](https://www.youtube.com/playlist?list=PLLQG3Q9-Lta0)
 
 Une réalisation de [Crystal Trois](https://crystal-trois.com), société d'accompagnement à la transformation IA orientée fonds, dirigeants et comex.
 
